@@ -1,0 +1,10 @@
+# Raw downloads & intermediate data caches
+data/raw/
+data/processed/
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db

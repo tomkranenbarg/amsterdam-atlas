@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amsterdam Atlas — Interactive City Learning Map</title>
+  <meta name="description" content="Explore Amsterdam's official administrative districts, neighborhoods, and top 500 ranked streets on a whole-city interactive learning map." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c4312b'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='13' font-weight='800' fill='white' text-anchor='middle'%3E%C3%97%C3%97%C3%97%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Full-viewport interactive map canvas -->
+    <main class="map-stage" aria-label="Interactive map of Amsterdam">
+      <canvas id="mapCanvas" aria-label="Amsterdam map canvas"></canvas>
+
+      <!-- Floating lightweight hover tooltip (especially helpful in Quiz Mode) -->
+      <div id="hoverTooltip" class="hover-tooltip hidden" role="tooltip"></div>
+
+      <!-- Map controls top-right -->
+      <div class="map-controls" aria-label="Map zoom and view controls">
+        <button id="zoomInBtn" class="map-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button id="zoomOutBtn" class="map-btn" type="button" title="Zoom out (−)" aria-label="Zoom out">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <div class="map-btn-divider"></div>
+        <button id="resetViewBtn" class="map-btn reset-btn" type="button" title="Reset to full city (R)" aria-label="Reset to full city view">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 7V4a1 1 0 0 1 1-1h3M13 3h3a1 1 0 0 1 1 1v3M17 13v3a1 1 0 0 1-1 1h-3M7 17H4a1 1 0 0 1-1-1v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        </button>
+      </div>
+
+      <!-- Quiz mode active indicator pill -->
+      <div id="quizBadge" class="quiz-badge hidden" aria-live="polite">
+        <span class="quiz-dot"></span>
+        <span>Quiz Mode — hover to reveal</span>
+        <button id="quizExitBtn" type="button" class="quiz-exit-btn" aria-label="Show labels">Show labels</button>
+      </div>
+
+      <!-- Dynamic scale bar bottom-left of map area -->
+      <div id="scaleBar" class="scale-bar" aria-hidden="true">
+        <div class="scale-bar-label" id="scaleBarLabel">1 km</div>
+        <div class="scale-bar-line" id="scaleBarLine"></div>
+      </div>
+
+      <!-- Floating Inspector Card bottom-right -->
+      <aside id="inspectorCard" class="inspector-card hidden" aria-live="polite" aria-label="Feature details">
+        <div id="inspectorContent"></div>
+      </aside>
+
+      <!-- Subtle attribution pill bottom-center/right -->
+      <div class="attribution">
+        Data: Gemeente Amsterdam (O&amp;S) · © OpenStreetMap contributors · Wikipedia
+      </div>
+    </main>
+
+    <!-- Collapsible Left Control Panel -->
+    <aside id="controlPanel" class="control-panel" aria-label="Map overlay controls">
+      <div class="panel-inner">
+        <!-- Brand Header -->
+        <header class="panel-header">
+          <div class="brand-group">
+            <div class="brand-mark" aria-hidden="true">
+              <span class="xxx-mark">×××</span>
+            </div>
+            <div>
+              <h1 class="brand-title">Amsterdam Atlas</h1>
+              <p class="brand-subtitle">City learning overview</p>
+            </div>
+          </div>
+          <button id="themeToggleBtn" class="icon-btn" type="button" title="Toggle light / dark atlas" aria-label="Toggle color theme">
+            <svg id="themeIconSun" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <svg id="themeIconMoon" class="hidden" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.5 6.5 0 1 0 8.4 8.4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          </button>
+        </header>
+
+        <!-- Quick Search -->
+        <section class="panel-section search-section" aria-label="Search areas and streets">
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m13.2 13.2 3.3 3.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <input id="searchInput" type="search" placeholder="Search district, neighborhood, or street…" autocomplete="off" spellcheck="false" aria-label="Search district, neighborhood, or street" />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+            <button id="searchClearBtn" class="search-clear hidden" type="button" aria-label="Clear search">×</button>
+          </div>
+          <div id="searchResults" class="search-results hidden" role="listbox" aria-label="Search results"></div>
+        </section>
+
+        <!-- Slider 1: Official Administrative Divisions -->
+        <section class="panel-section" aria-labelledby="areasHeading">
+          <div class="section-head">
+            <div>
+              <h2 id="areasHeading" class="section-title">Areas &amp; Districts</h2>
+              <p class="section-desc">Official Gemeente Amsterdam hierarchy</p>
+            </div>
+            <span id="areaLevelBadge" class="value-badge">Stadsdelen · 8</span>
+          </div>
+
+          <div class="slider-wrap">
+            <input id="areaSlider" class="range-input" type="range" min="0" max="4" step="1" value="1" aria-label="Administrative granularity level" />
+            <div class="step-labels" id="areaStepLabels">
+              <button type="button" data-level="0">Off</button>
+              <button type="button" data-level="1" class="active">Stadsdeel</button>
+              <button type="button" data-level="2">Gebied</button>
+              <button type="button" data-level="3">Wijk</button>
+              <button type="button" data-level="4">Buurt</button>
+            </div>
+          </div>
+
+          <!-- Stadsdeel color legend (interactive hover highlight) -->
+          <div id="stadsdeelLegend" class="sd-legend" aria-label="Stadsdelen color key"></div>
+
+          <!-- Subtle fill opacity adjuster -->
+          <div class="sub-control">
+            <label for="areaOpacitySlider" class="sub-label">Fill tint</label>
+            <input id="areaOpacitySlider" class="range-input range-mini" type="range" min="10" max="70" step="5" value="36" aria-label="Area fill opacity" />
+            <span id="areaOpacityValue" class="sub-value">36%</span>
+          </div>
+        </section>
+
+        <!-- Slider 2: Ranked Important Streets -->
+        <section class="panel-section" aria-labelledby="streetsHeading">
+          <div class="section-head">
+            <div>
+              <h2 id="streetsHeading" class="section-title">Streets by Importance</h2>
+              <p class="section-desc">Fame · Road · Transit · Activity · Scale</p>
+            </div>
+            <span id="streetCountBadge" class="value-badge badge-accent">Top 30</span>
+          </div>
+
+          <div class="slider-wrap">
+            <input id="streetSlider" class="range-input" type="range" min="0" max="100" step="1" value="15" aria-label="Number of important streets to display" />
+            <div class="street-scale-hints">
+              <span>0</span>
+              <span>50</span>
+              <span>100</span>
+              <span>250</span>
+              <span>500</span>
+            </div>
+          </div>
+
+          <div class="preset-row" role="group" aria-label="Street count presets">
+            <button type="button" class="preset-pill" data-streets="0">Off</button>
+            <button type="button" class="preset-pill active" data-streets="30">30</button>
+            <button type="button" class="preset-pill" data-streets="75">75</button>
+            <button type="button" class="preset-pill" data-streets="150">150</button>
+            <button type="button" class="preset-pill" data-streets="500">All 500</button>
+          </div>
+
+          <div class="tier-legend" aria-label="Street tier visual legend">
+            <div class="tier-item"><span class="tier-swatch tier-1"></span><span>Iconic #1–25</span></div>
+            <div class="tier-item"><span class="tier-swatch tier-2"></span><span>Major #26–80</span></div>
+            <div class="tier-item"><span class="tier-swatch tier-3"></span><span>Connector #81–200</span></div>
+            <div class="tier-item"><span class="tier-swatch tier-4"></span><span>Local #201–500</span></div>
+          </div>
+        </section>
+
+        <!-- Learning Tools & Base Context -->
+        <section class="panel-section learning-section" aria-labelledby="toolsHeading">
+          <h2 id="toolsHeading" class="section-title mb-sm">Study &amp; Base Map</h2>
+
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span class="toggle-copy">
+                <span class="toggle-label">Hide labels (Quiz Mode)</span>
+                <span class="toggle-hint">Hover map to reveal names · <kbd>L</kbd></span>
+              </span>
+              <input id="quizToggle" type="checkbox" class="switch-input" />
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+
+            <label class="toggle-row">
+              <span class="toggle-copy">
+                <span class="toggle-label">Canals, water &amp; parks</span>
+              </span>
+              <input id="natureToggle" type="checkbox" class="switch-input" checked />
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+
+            <label class="toggle-row">
+              <span class="toggle-copy">
+                <span class="toggle-label">Ring A10, rail &amp; stations</span>
+              </span>
+              <input id="infraToggle" type="checkbox" class="switch-input" checked />
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+          </div>
+        </section>
+
+        <footer class="panel-footer">
+          <button id="fullCityFooterBtn" type="button" class="footer-reset-btn">
+            Reset full city view <kbd>R</kbd>
+          </button>
+        </footer>
+      </div>
+
+      <!-- Sidebar collapse handle -->
+      <button id="collapsePanelBtn" class="collapse-btn" type="button" title="Collapse controls" aria-label="Collapse control panel">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </aside>
+  </div>
+
+  <!-- Embedded or external data placeholder -->
+  <!--__DATA_SCRIPTS__-->
+  <script src="overlays.js"></script>
+  <script src="renderer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
