@@ -59,8 +59,11 @@
     showInfra: true,
     theme: "light",
     legendHighlightSd: null,
-    hovered: null,         // { type: 'area'|'street', item, level?, key? }
+    hovered: null,         // { type: 'area'|'street', item, level?, key?, fromList? }
     selected: null,        // locked feature on click or search
+    streetListOpen: window.innerWidth >= 1180,
+    listQuery: "",
+    listDistrict: "",
   };
 
   // DOM refs
@@ -83,6 +86,15 @@
   const streetSlider = document.getElementById("streetSlider");
   const streetCountBadge = document.getElementById("streetCountBadge");
   const presetPills = Array.from(document.querySelectorAll(".preset-pill"));
+
+  const toggleStreetListBtn = document.getElementById("toggleStreetListBtn");
+  const toggleStreetListLabel = document.getElementById("toggleStreetListLabel");
+  const streetListDrawer = document.getElementById("streetListDrawer");
+  const closeStreetListBtn = document.getElementById("closeStreetListBtn");
+  const drawerCountBadge = document.getElementById("drawerCountBadge");
+  const streetListFilterInput = document.getElementById("streetListFilterInput");
+  const streetListDistrictSelect = document.getElementById("streetListDistrictSelect");
+  const streetListItems = document.getElementById("streetListItems");
 
   const quizToggle = document.getElementById("quizToggle");
   const quizBadge = document.getElementById("quizBadge");
@@ -206,10 +218,120 @@
     const pos = streetCountToSliderPos(c);
     streetSlider.value = String(pos);
     updateRangeProgress(streetSlider);
-    streetCountBadge.textContent = c === 0 ? "Off" : (c >= MAX_STREETS ? `All ${MAX_STREETS}` : `Top ${c}`);
+    const label = c === 0 ? "Off" : (c >= MAX_STREETS ? `All ${MAX_STREETS}` : `Top ${c}`);
+    streetCountBadge.textContent = label;
+    if (drawerCountBadge) drawerCountBadge.textContent = label;
+    if (toggleStreetListLabel) toggleStreetListLabel.textContent = c === 0 ? "Street list" : `Street list (${c})`;
+    if (streetListFilterInput) {
+      streetListFilterInput.placeholder = c === 0 ? "No streets visible" : `Filter these ${c}…`;
+    }
     presetPills.forEach((pill) => {
       pill.classList.toggle("active", Number(pill.dataset.streets) === c);
     });
+    renderStreetList();
+  }
+
+  function syncDrawerUI() {
+    const open = state.streetListOpen;
+    streetListDrawer.classList.toggle("hidden", !open);
+    appEl.classList.toggle("drawer-is-open", open);
+    toggleStreetListBtn.classList.toggle("active", open);
+    toggleStreetListBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      renderStreetList();
+      syncStreetListHighlights(false);
+    }
+  }
+
+  function syncStreetListHighlights(scrollSelected = false) {
+    if (!state.streetListOpen) return;
+    const hovRank = state.hovered && state.hovered.type === "street" ? state.hovered.item.rank : -1;
+    const selRank = state.selected && state.selected.type === "street" ? state.selected.item.rank : -1;
+    let selectedEl = null;
+    streetListItems.querySelectorAll(".street-row").forEach((el) => {
+      const rk = Number(el.dataset.rank);
+      el.classList.toggle("is-hovered", rk === hovRank);
+      const isSel = rk === selRank;
+      el.classList.toggle("is-selected", isSel);
+      if (isSel) selectedEl = el;
+    });
+    if (scrollSelected && selectedEl) {
+      selectedEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  function renderStreetList() {
+    if (!streetListItems) return;
+    const limit = Math.min(state.streetCount, MAX_STREETS);
+    if (limit <= 0) {
+      streetListItems.innerHTML = `<div class="drawer-empty">Move the <strong>Streets</strong> slider above 0 to browse Amsterdam's top ranked streets here.</div>`;
+      return;
+    }
+    const q = state.listQuery.trim().toLowerCase();
+    const sd = state.listDistrict;
+    const rows = [];
+    for (let i = 0; i < limit; i++) {
+      const st = data.streets[i];
+      if (sd && !(st.stadsdelen || []).includes(sd)) continue;
+      if (q && st.name.toLowerCase().indexOf(q) === -1) continue;
+      rows.push(st);
+    }
+    if (rows.length === 0) {
+      streetListItems.innerHTML = `<div class="drawer-empty">No streets in the top ${limit} match your filter.</div>`;
+      return;
+    }
+    const hovRank = state.hovered && state.hovered.type === "street" ? state.hovered.item.rank : -1;
+    const selRank = state.selected && state.selected.type === "street" ? state.selected.item.rank : -1;
+    const frag = document.createDocumentFragment();
+    for (const st of rows) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "street-row";
+      btn.dataset.rank = String(st.rank);
+      btn.setAttribute("role", "listitem");
+      if (st.rank === hovRank) btn.classList.add("is-hovered");
+      if (st.rank === selRank) btn.classList.add("is-selected");
+
+      const metaParts = [];
+      if (st.stadsdelen && st.stadsdelen.length > 0) metaParts.push(st.stadsdelen.join(", "));
+      const tagParts = [];
+      if (st.sRoutes && st.sRoutes.length > 0) tagParts.push(st.sRoutes[0]);
+      if (st.trams && st.trams.length > 0) tagParts.push(`T${st.trams.slice(0, 2).join("/")}`);
+      if (tagParts.length > 0) metaParts.push(tagParts.join(" · "));
+
+      btn.innerHTML = `
+        <span class="street-row-rank tier-${st.tier}">#${st.rank}</span>
+        <span class="street-row-main">
+          <span class="street-row-name">${escapeHtml(st.name)}</span>
+          <span class="street-row-meta">${escapeHtml(metaParts.join(" · "))}</span>
+        </span>
+        <span class="street-row-score">${st.score.toFixed(1)}</span>
+      `;
+
+      btn.addEventListener("mouseenter", () => {
+        state.hovered = { type: "street", item: st, fromList: true };
+        syncStreetListHighlights(false);
+        if (!state.selected) updateInspector();
+        renderer.requestRender();
+      });
+      btn.addEventListener("mouseleave", () => {
+        if (state.hovered && state.hovered.fromList && state.hovered.item === st) {
+          state.hovered = null;
+          syncStreetListHighlights(false);
+          if (!state.selected) updateInspector();
+          renderer.requestRender();
+        }
+      });
+      btn.addEventListener("click", () => {
+        state.selected = { type: "street", item: st };
+        syncStreetListHighlights(false);
+        updateInspector();
+        renderer.requestRender();
+      });
+      frag.appendChild(btn);
+    }
+    streetListItems.innerHTML = "";
+    streetListItems.appendChild(frag);
   }
 
   function syncQuizUI() {
@@ -302,12 +424,12 @@
       `;
     } else {
       const st = feat.item;
-      const [pFame, pRoad, pTransit, pAct, pScale] = st.pillars;
+      const [pFame, pAct, pCorr, pTransit, pScale] = st.pillars;
       const pillarMeta = [
-        ["Cultural fame", pFame, 30],
-        ["Corridor & route", pRoad, 25],
-        ["Public transit", pTransit, 20],
-        ["Urban activity", pAct, 15],
+        ["Cultural fame", pFame, 38],
+        ["Urban activity", pAct, 22],
+        ["Corridor & route", pCorr, 20],
+        ["Public transit", pTransit, 10],
         ["Scale & balance", pScale, 10],
       ];
       const tags = [];
@@ -374,6 +496,7 @@
     if (closeBtn) {
       closeBtn.addEventListener("click", () => {
         state.selected = null;
+        syncStreetListHighlights(false);
         updateInspector();
         renderer.requestRender();
       });
@@ -395,6 +518,7 @@
           syncStreetUI();
         }
         state.selected = { type: "street", item: st };
+        syncStreetListHighlights(true);
         updateInspector();
         renderer.requestRender();
       });
@@ -479,6 +603,7 @@
     updateTooltip(hit, sx, sy);
 
     if (prevKey !== nextKey) {
+      syncStreetListHighlights(false);
       if (!state.selected) updateInspector();
       renderer.requestRender();
     }
@@ -494,6 +619,7 @@
       const rect = canvas.getBoundingClientRect();
       const hit = hitTestAt(e.clientX - rect.left, e.clientY - rect.top);
       state.selected = hit;
+      syncStreetListHighlights(true);
       updateInspector();
       renderer.requestRender();
     }
@@ -506,6 +632,7 @@
       state.hovered = null;
       hoverTooltip.classList.add("hidden");
       mapStage.classList.remove("is-hovering-feature");
+      syncStreetListHighlights(false);
       if (!state.selected) updateInspector();
       renderer.requestRender();
     }
@@ -620,14 +747,41 @@
     }
   });
 
+  // Visible Streets Drawer Toggle & Filters
+  function setStreetListOpen(open) {
+    state.streetListOpen = open;
+    syncDrawerUI();
+    if (!renderer.isViewModified()) {
+      setTimeout(() => renderer.fitWholeCity(true), 40);
+    }
+  }
+
+  toggleStreetListBtn.addEventListener("click", () => {
+    setStreetListOpen(!state.streetListOpen);
+  });
+
+  closeStreetListBtn.addEventListener("click", () => {
+    setStreetListOpen(false);
+  });
+
+  streetListFilterInput.addEventListener("input", () => {
+    state.listQuery = streetListFilterInput.value;
+    renderStreetList();
+  });
+
+  streetListDistrictSelect.addEventListener("change", () => {
+    state.listDistrict = streetListDistrictSelect.value;
+    renderStreetList();
+  });
+
   // Map Zoom / Reset Buttons
   zoomInBtn.addEventListener("click", () => {
-    const cx = (renderer.width + renderer.getSidebarInset() - 56) / 2;
+    const cx = (renderer.width + renderer.getSidebarInset() - renderer.getRightInset()) / 2;
     renderer.zoomAt(cx, renderer.height / 2, 1.45);
   });
 
   zoomOutBtn.addEventListener("click", () => {
-    const cx = (renderer.width + renderer.getSidebarInset() - 56) / 2;
+    const cx = (renderer.width + renderer.getSidebarInset() - renderer.getRightInset()) / 2;
     renderer.zoomAt(cx, renderer.height / 2, 1 / 1.45);
   });
 
@@ -659,6 +813,7 @@
     }
     searchResults.classList.add("hidden");
     searchInput.blur();
+    syncStreetListHighlights(true);
     updateInspector();
     renderer.requestRender();
   }
@@ -749,7 +904,7 @@
   // Global Keyboard Shortcuts
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === "/") {
       e.preventDefault();
       if (controlPanel.classList.contains("collapsed")) {
@@ -758,6 +913,8 @@
       searchInput.focus();
     } else if (e.key === "r" || e.key === "R") {
       doReset();
+    } else if (e.key === "s" || e.key === "S") {
+      setStreetListOpen(!state.streetListOpen);
     } else if (e.key === "l" || e.key === "L") {
       state.quizMode = !state.quizMode;
       syncQuizUI();
@@ -765,6 +922,7 @@
       renderer.requestRender();
     } else if (e.key === "Escape") {
       state.selected = null;
+      syncStreetListHighlights(false);
       updateInspector();
       renderer.requestRender();
     }
@@ -786,6 +944,7 @@
   buildStadsdeelLegend();
   syncAreaUI();
   syncStreetUI();
+  syncDrawerUI();
   syncQuizUI();
   renderer.resize();
   renderer.fitWholeCity(false);

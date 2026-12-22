@@ -120,6 +120,13 @@
       return Math.min(rect.width + 26, this.width * 0.42);
     }
 
+    getRightInset() {
+      const drawer = document.getElementById("streetListDrawer");
+      if (!drawer || drawer.classList.contains("hidden")) return 56;
+      const rect = drawer.getBoundingClientRect();
+      return Math.min(rect.width + 26, this.width * 0.34);
+    }
+
     resize() {
       const rect = this.canvas.parentElement.getBoundingClientRect();
       this.width = Math.max(1, Math.floor(rect.width));
@@ -139,12 +146,12 @@
       const worldH = Math.max(1e-6, y2 - y1);
 
       const leftInset = this.getSidebarInset();
-      const rightInset = 56;
+      const rightInset = this.getRightInset();
       const availW = Math.max(160, this.width - leftInset - rightInset - padPx * 2);
       const availH = Math.max(160, this.height - padPx * 2 - 20);
 
       const scale = Math.min(availW / worldW, availH / worldH);
-      // Shift centerX slightly so the map visually centers inside the visible canvas right of the panel
+      // Shift centerX slightly so the map visually centers between left panel and right drawer
       const midWorldX = (x1 + x2) / 2;
       const midWorldY = (y1 + y2) / 2;
       const screenCenterOffset = (leftInset - rightInset) / 2;
@@ -607,6 +614,19 @@
         drawHaloText(
           item.name, sx, sy,
           "700 12.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+          pal.highlight, pal.labelHalo, 4.2
+        );
+      }
+      if (
+        state.hovered &&
+        state.hovered.fromList &&
+        (!state.selected || state.selected.item !== state.hovered.item)
+      ) {
+        const item = state.hovered.item;
+        const [sx, sy] = this.project(item.label[0], item.label[1]);
+        drawHaloText(
+          item.name, sx, sy,
+          "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
           pal.highlight, pal.labelHalo, 4.2
         );
       }

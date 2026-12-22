@@ -123,7 +123,7 @@
           <div class="section-head">
             <div>
               <h2 id="streetsHeading" class="section-title">Streets by Importance</h2>
-              <p class="section-desc">Fame · Road · Transit · Activity · Scale</p>
+              <p class="section-desc">Fame · Activity · Corridor · Transit · Scale</p>
             </div>
             <span id="streetCountBadge" class="value-badge badge-accent">Top 30</span>
           </div>
@@ -153,6 +153,14 @@
             <div class="tier-item"><span class="tier-swatch tier-3"></span><span>Connector #81–200</span></div>
             <div class="tier-item"><span class="tier-swatch tier-4"></span><span>Local #201–500</span></div>
           </div>
+
+          <button id="toggleStreetListBtn" type="button" class="drawer-toggle-btn active" aria-expanded="true" aria-controls="streetListDrawer">
+            <span class="drawer-toggle-left">
+              <svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M3 4.5h12M3 9h12M3 13.5h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              <span id="toggleStreetListLabel">Street list (30)</span>
+            </span>
+            <kbd>S</kbd>
+          </button>
         </section>
 
         <!-- Learning Tools & Base Context -->
@@ -198,6 +206,32 @@
       <button id="collapsePanelBtn" class="collapse-btn" type="button" title="Collapse controls" aria-label="Collapse control panel">
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
+    </aside>
+
+    <!-- Right-Side Visible Streets List Drawer -->
+    <aside id="streetListDrawer" class="street-list-drawer hidden" aria-label="Visible ranked streets list">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <h2 class="drawer-title">Visible Streets</h2>
+          <span id="drawerCountBadge" class="value-badge badge-accent">Top 30</span>
+        </div>
+        <button id="closeStreetListBtn" class="icon-btn drawer-close-btn" type="button" title="Close street list (S)" aria-label="Close street list">×</button>
+      </div>
+      <div class="drawer-filters">
+        <input id="streetListFilterInput" class="drawer-filter-input" type="search" placeholder="Filter these 30…" autocomplete="off" spellcheck="false" aria-label="Filter visible streets by name" />
+        <select id="streetListDistrictSelect" class="drawer-district-select" aria-label="Filter visible streets by stadsdeel">
+          <option value="">All districts</option>
+          <option value="Centrum">Centrum</option>
+          <option value="West">West</option>
+          <option value="Nieuw-West">Nieuw-West</option>
+          <option value="Zuid">Zuid</option>
+          <option value="Oost">Oost</option>
+          <option value="Noord">Noord</option>
+          <option value="Zuidoost">Zuidoost</option>
+          <option value="Westpoort">Westpoort</option>
+        </select>
+      </div>
+      <div id="streetListItems" class="drawer-list" role="list" aria-label="Ranked streets"></div>
     </aside>
   </div>
 

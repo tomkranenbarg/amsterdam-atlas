@@ -479,7 +479,9 @@ class FeatureHandler(osmium.SimpleHandler):
         station = tags.get("station")
         public_transport = tags.get("public_transport")
         name = (tags.get("name") or "").strip()
-        if railway in ("station", "halt") or public_transport == "station":
+        if railway == "subway_entrance":
+            self.metro_stations.append((lon, lat))
+        elif railway in ("station", "halt") or public_transport == "station":
             if station == "subway" or tags.get("subway") == "yes":
                 self.metro_stations.append((lon, lat))
             elif name:
@@ -780,13 +782,83 @@ def clean_extract(text: str, max_chars: int = 220) -> str:
     return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
+EXTRA_WIKI_TITLES = [
+    "Stadhouderskade (Amsterdam)",
+    "Vijzelstraat (Amsterdam)",
+    "Singel (Amsterdam)",
+    "Albert Cuypmarkt",
+    "Dappermarkt",
+    "Bloemenmarkt (Amsterdam)",
+    "Waterlooplein (Amsterdam)",
+    "Noordermarkt",
+]
+
+MARKET_TO_STREET = {
+    "albert cuypmarkt": "albert cuypstraat",
+    "dappermarkt": "dapperstraat",
+    "bloemenmarkt": "singel",
+}
+
+
+def merge_page_dict(dst: dict[str, Any], src: dict[str, Any]) -> None:
+    """Merge MediaWiki continuation responses for a single page object."""
+    for k, v in src.items():
+        if k == "langlinks":
+            existing = {x.get("lang"): x for x in dst.get("langlinks", [])}
+            for item in v or []:
+                existing[item.get("lang")] = item
+            dst["langlinks"] = list(existing.values())
+        elif k == "pageviews":
+            pv = dst.setdefault("pageviews", {})
+            if isinstance(v, dict):
+                for day, cnt in v.items():
+                    if cnt is not None:
+                        pv[day] = cnt
+        elif k == "extract":
+            if v and not dst.get("extract"):
+                dst["extract"] = v
+        elif k not in dst or dst[k] in (None, "", 0):
+            dst[k] = v
+
+
+def query_wiki_batch_with_continue(api_url: str, base_params: dict[str, str], timeout: int = 25) -> dict[str, dict[str, Any]]:
+    """Query MediaWiki API following all continuation tokens so pageviews/langlinks aren't truncated."""
+    merged_pages: dict[str, dict[str, Any]] = {}
+    cont: dict[str, str] = {}
+    for _ in range(12):  # safety cap
+        params = dict(base_params)
+        params.update(cont)
+        res = None
+        for attempt in range(3):
+            try:
+                res = http_get_json(f"{api_url}?{urllib.parse.urlencode(params)}", timeout=timeout)
+                break
+            except Exception as e:
+                if "429" in str(e) and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+        if not res:
+            break
+        for pid, pdata in res.get("query", {}).get("pages", {}).items():
+            if pid not in merged_pages:
+                merged_pages[pid] = {}
+            merge_page_dict(merged_pages[pid], pdata)
+        if "continue" in res:
+            cont = {k: str(v) for k, v in res["continue"].items()}
+            time.sleep(0.08)
+        else:
+            break
+    return merged_pages
+
+
 def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
-    cache_path = RAW_DIR / "wikipedia_amsterdam_streets.json"
+    cache_path = RAW_DIR / "wikipedia_amsterdam_streets_v2.json"
     if cache_path.exists() and cache_path.stat().st_size > 10_000:
         log(f"Using cached {cache_path.name}")
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
-    log("Fetching Amsterdam street & canal articles from Dutch Wikipedia...")
+    log("Fetching Amsterdam street, canal & market articles from Dutch Wikipedia (v2 w/ continuation)...")
     nl_api = "https://nl.wikipedia.org/w/api.php"
     en_api = "https://en.wikipedia.org/w/api.php"
 
@@ -819,7 +891,7 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
         "Categorie:Straat in Westpoort (Amsterdam)",
         "Categorie:Gracht in Amsterdam",
     ]
-    all_titles_set: set[str] = set()
+    all_titles_set: set[str] = set(EXTRA_WIKI_TITLES)
     for sc in subcats:
         try:
             members = get_cat_members(sc)
@@ -833,12 +905,12 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
         t for t in all_titles_set
         if not t.startswith("Lijst van ") and t != "Amsterdamse grachten"
     )
-    log(f"Querying metadata & extracts for {len(titles)} nl.wikipedia articles...")
+    log(f"Querying full metadata & extracts for {len(titles)} nl.wikipedia articles...")
 
     wiki_by_norm: dict[str, dict[str, Any]] = {}
     en_title_map: dict[str, str] = {}  # en_title -> norm_key
 
-    batch_size = 20
+    batch_size = 15
     for i in range(0, len(titles), batch_size):
         batch = titles[i:i + batch_size]
         params = {
@@ -855,12 +927,12 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
             "format": "json",
         }
         try:
-            res = http_get_json(f"{nl_api}?{urllib.parse.urlencode(params)}", timeout=25)
+            pages = query_wiki_batch_with_continue(nl_api, params, timeout=25)
         except Exception as e:
             log(f"  WARN nl batch {i}: {e}")
             continue
+        time.sleep(0.12)
 
-        pages = res.get("query", {}).get("pages", {})
         for p in pages.values():
             if "missing" in p:
                 continue
@@ -878,23 +950,41 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
                 "lengthBytes": int(p.get("length") or 0),
                 "langCount": len(ll),
                 "views60d": int(pv_60d),
-                "viewsAnnual": int(pv_60d * 6),  # estimate; refined below where 0
-                "nlSummary": clean_extract(p.get("extract") or "", 210),
+                "viewsAnnual": int(pv_60d * 6),
+                "nlSummary": clean_extract(p.get("extract") or "", 220),
                 "enSummary": "",
             }
             prev = wiki_by_norm.get(norm)
-            if prev is None or rec["lengthBytes"] > prev["lengthBytes"]:
+            if prev is None or (rec["langCount"], rec["lengthBytes"]) > (prev["langCount"], prev["lengthBytes"]):
                 wiki_by_norm[norm] = rec
                 if en_title:
                     en_title_map[en_title] = norm
 
-    # Fetch annual REST pageviews for important pages where batch 60d returned 0 (e.g. Overtoom)
+    # Merge famous street-market fame signals into their host streets
+    for market_norm, street_norm in MARKET_TO_STREET.items():
+        mrec = wiki_by_norm.get(market_norm)
+        if not mrec:
+            continue
+        srec = wiki_by_norm.get(street_norm)
+        if srec:
+            srec["langCount"] = max(srec["langCount"], mrec["langCount"])
+            srec["viewsAnnual"] = max(srec["viewsAnnual"], mrec["viewsAnnual"])
+            srec["lengthBytes"] = int(max(srec["lengthBytes"], mrec["lengthBytes"]) + 0.5 * min(srec["lengthBytes"], mrec["lengthBytes"]))
+            if market_norm == "albert cuypmarkt" and not srec.get("enTitle") and mrec.get("enTitle"):
+                srec["enTitle"] = mrec["enTitle"]
+                en_title_map[mrec["enTitle"]] = street_norm
+            log(f"  merged market '{market_norm}' -> '{street_norm}' (langs={srec['langCount']}, views={srec['viewsAnnual']}, bytes={srec['lengthBytes']})")
+        else:
+            wiki_by_norm[street_norm] = dict(mrec)
+            log(f"  linked market '{market_norm}' -> '{street_norm}'")
+
+    # Backfill REST annual pageviews only for articles still at 0 views and decent length
     missing_pv = [
         (norm, rec["nlTitle"])
         for norm, rec in wiki_by_norm.items()
-        if rec["views60d"] == 0 and rec["lengthBytes"] >= 2500
+        if rec["viewsAnnual"] == 0 and rec["lengthBytes"] >= 2500 and norm not in MARKET_TO_STREET
     ]
-    log(f"Backfilling REST annual pageviews for {len(missing_pv)} articles with 0 batch views...")
+    log(f"Backfilling REST annual pageviews for {len(missing_pv)} remaining 0-view articles...")
 
     def fetch_rest_views(item: tuple[str, str]) -> tuple[str, int]:
         norm, title = item
@@ -909,16 +999,16 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
         except Exception:
             return norm, 0
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         for norm, views in ex.map(fetch_rest_views, missing_pv):
             if views > 0:
                 wiki_by_norm[norm]["viewsAnnual"] = views
 
-    # Fetch English Wikipedia extracts for pages that have an English sitelink
+    # Fetch English Wikipedia extracts politely (sequential small batches)
     en_titles = sorted(en_title_map.keys())
     log(f"Fetching concise English summaries for {len(en_titles)} en.wikipedia pages...")
-    for i in range(0, len(en_titles), 20):
-        batch = en_titles[i:i + 20]
+    for i in range(0, len(en_titles), 15):
+        batch = en_titles[i:i + 15]
         params = {
             "action": "query",
             "titles": "|".join(batch),
@@ -931,25 +1021,33 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
             "format": "json",
         }
         try:
-            res = http_get_json(f"{en_api}?{urllib.parse.urlencode(params)}", timeout=20)
+            pages = query_wiki_batch_with_continue(en_api, params, timeout=20)
         except Exception as e:
             log(f"  WARN en batch {i}: {e}")
             continue
-        redirects_map = {
-            r["to"]: r["from"] for r in res.get("query", {}).get("redirects", [])
-        }
-        for p in res.get("query", {}).get("pages", {}).values():
+        time.sleep(0.22)
+        for p in pages.values():
             if "missing" in p:
                 continue
             t = p.get("title", "")
-            norm = en_title_map.get(t) or en_title_map.get(redirects_map.get(t, ""))
+            norm = en_title_map.get(t)
+            if not norm:
+                # Try normalized match if redirect altered punctuation/suffix
+                nt = normalize_name(t)
+                if nt in wiki_by_norm:
+                    norm = nt
             if norm and norm in wiki_by_norm:
-                ex_text = clean_extract(p.get("extract") or "", 210)
+                ex_text = clean_extract(p.get("extract") or "", 220)
                 if ex_text:
                     wiki_by_norm[norm]["enSummary"] = ex_text
 
+    # Enrich Albert Cuypstraat summary nicely if market summary is English and street summary wasn't
+    ac = wiki_by_norm.get("albert cuypstraat")
+    if ac and ac.get("enSummary") and "market" in ac["enSummary"].lower() and "street" not in ac["enSummary"].lower():
+        ac["enSummary"] = f"Famous street in De Pijp hosting the Albert Cuyp Market. {ac['enSummary']}"
+
     cache_path.write_text(json.dumps(wiki_by_norm, ensure_ascii=False, indent=1), encoding="utf-8")
-    log(f"Saved {len(wiki_by_norm)} normalized Wikipedia street records.")
+    log(f"Saved {len(wiki_by_norm)} normalized Wikipedia records to {cache_path.name}.")
     return wiki_by_norm
 
 
@@ -958,17 +1056,22 @@ def fetch_wikipedia_data() -> dict[str, dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 HW_SCORE = {
-    "trunk": 14.0,
-    "primary": 14.0,
-    "primary_link": 11.0,
-    "secondary": 11.0,
-    "secondary_link": 9.0,
-    "tertiary": 8.0,
-    "tertiary_link": 6.5,
-    "pedestrian": 6.0,
-    "unclassified": 3.5,
+    "trunk": 12.5,
+    "primary": 12.5,
+    "primary_link": 10.0,
+    "secondary": 10.5,
+    "secondary_link": 8.0,
+    "tertiary": 7.0,
+    "tertiary_link": 5.5,
+    "pedestrian": 5.5,
+    "unclassified": 3.0,
     "residential": 3.0,
     "living_street": 2.0,
+}
+
+KNOWN_MARKET_STREETS = {
+    "albert cuypstraat", "dapperstraat", "ten katestraat",
+    "waterlooplein", "noordermarkt", "lindengracht",
 }
 
 
@@ -1189,25 +1292,30 @@ def build_street_ranking(
             if not sds:
                 continue
 
-            # Pillar 1: Cultural Fame (0-30)
+            # Pillar 1: Cultural Fame (0-38)
             wiki = wiki_data.get(norm)
             p_fame = 0.0
             summary = ""
             if wiki:
-                len_pts = 9.0 * min(1.0, math.log1p(wiki["lengthBytes"]) / math.log1p(18000))
-                lang_pts = 7.0 * min(1.0, math.log1p(wiki["langCount"]) / math.log1p(10))
+                len_pts = 10.0 * min(1.0, math.log1p(wiki["lengthBytes"]) / math.log1p(18000))
+                lang_pts = 10.0 * min(1.0, math.log1p(wiki["langCount"]) / math.log1p(10))
                 views = wiki["viewsAnnual"]
                 if views > 0:
-                    view_pts = 6.0 * min(1.0, math.log1p(views) / math.log1p(7000))
+                    view_pts = 10.0 * min(1.0, math.log1p(views) / math.log1p(6500))
                 else:
-                    # Graceful estimate from article depth + language count when REST views missing
-                    proxy = min(1.0, 0.5 * (len_pts / 9.0) + 0.5 * (lang_pts / 7.0))
-                    view_pts = 5.0 * proxy
-                p_fame = min(30.0, 8.0 + len_pts + lang_pts + view_pts)
+                    proxy = min(1.0, 0.5 * (len_pts / 10.0) + 0.5 * (lang_pts / 10.0))
+                    view_pts = 8.0 * proxy
+                p_fame = min(38.0, 8.0 + len_pts + lang_pts + view_pts)
                 summary = wiki.get("enSummary") or wiki.get("nlSummary") or ""
 
-            # Pillar 2: Road Hierarchy & City Routes (0-25)
-            # Use best significant class (>=20% of length or >=120m), fallback to weighted max
+            # Pillar 2: Urban Activity & Vibe (0-22) — volume + spatial density + market streets
+            pois_per_100m = poi_score_input / max(1.5, effective_len / 100.0)
+            volume_pts = 13.0 * min(1.0, math.log1p(poi_score_input) / math.log1p(120.0))
+            density_pts = 9.0 * min(1.0, math.log1p(pois_per_100m) / math.log1p(14.0))
+            market_bonus = 2.5 if norm in KNOWN_MARKET_STREETS else 0.0
+            p_activity = min(22.0, volume_pts + density_pts + market_bonus)
+
+            # Pillar 3: Corridor & City Structure (0-20) — smooth curves, no sharp cliff
             best_hw_pts = 2.0
             for hw, l_val in hw_len.items():
                 if l_val >= 120 or l_val >= 0.2 * total_raw_len:
@@ -1215,40 +1323,42 @@ def build_street_ranking(
             if best_hw_pts == 2.0 and hw_len:
                 top_hw = max(hw_len.items(), key=lambda kv: HW_SCORE.get(kv[0], 0))[0]
                 best_hw_pts = HW_SCORE.get(top_hw, 3.0)
-            # Boost major UNESCO/historic canals & flagship shopping/cultural corridors
-            # since Amsterdam restricts cars/trams on Grachtengordel quays & Kalverstraat
-            if is_canal and wiki and wiki["langCount"] >= 3 and poi_score_input >= 60:
-                best_hw_pts = max(best_hw_pts, 23.0)
-            elif (
-                wiki and ("pedestrian" in hw_len or norm_poi_addr >= 25)
-                and (wiki["langCount"] >= 3 or wiki["lengthBytes"] >= 10000)
-                and poi_score_input >= 70
-            ):
-                best_hw_pts = max(best_hw_pts, 17.5)
-            elif "pedestrian" in hw_len and norm_poi_addr >= 25:
-                best_hw_pts = max(best_hw_pts, 11.0)
-            # S-route bonus: +7.0 for city arteries, +4.0 if low-activity/no-wiki industrial road
             if sroutes:
-                s_bonus = 7.0 if (wiki is not None or poi_score_input >= 25 or len(trams) > 0) else 4.0
+                s_bonus = 7.0 if (wiki is not None or poi_score_input >= 20) else 3.5
             else:
                 s_bonus = 0.0
-            p_road = min(25.0, best_hw_pts + s_bonus)
+            arterial_len = hw_len.get("trunk", 0.0) + hw_len.get("primary", 0.0) + hw_len.get("secondary", 0.0)
+            is_arterial = arterial_len >= 200.0
+            civic = 0.0
+            if is_canal and wiki:
+                civic = (
+                    7.0
+                    + 3.5 * min(1.0, math.log1p(wiki["langCount"]) / math.log1p(8))
+                    + 4.5 * min(1.0, poi_score_input / 70.0)
+                    + 1.5 * min(1.0, effective_len / 2500.0)
+                )
+                civic = min(16.5, civic)
+            elif wiki and poi_score_input >= 35:
+                civic = (
+                    5.0
+                    + 5.5 * min(1.0, pois_per_100m / 12.0)
+                    + 4.5 * min(1.0, math.log1p(wiki["langCount"] + wiki["lengthBytes"] / 3500.0) / math.log1p(10))
+                )
+                civic = min(15.0, civic)
+            p_corridor = min(20.0, max(best_hw_pts + s_bonus, civic))
 
-            # Pillar 3: Public Transit Spine (0-20)
+            # Pillar 4: Public Transit (0-10) — halved from 20 so transit doesn't dominate
             t_cnt = len(trams)
             b_cnt = len(buses)
-            tram_pts = min(14.5, 8.5 + 3.0 * (t_cnt - 1)) if t_cnt >= 1 else 0.0
-            bus_pts = min(8.5, 3.0 * math.log2(1 + b_cnt)) if b_cnt >= 1 else 0.0
-            metro_pts = 3.0 if (near_metro and (t_cnt >= 1 or b_cnt >= 2 or (wiki and wiki["lengthBytes"] >= 5000))) else 0.0
-            p_transit = min(20.0, tram_pts + bus_pts + metro_pts)
+            tram_pts = min(5.5, 3.2 + 1.15 * (t_cnt - 1)) if t_cnt >= 1 else 0.0
+            bus_pts = min(3.5, 1.15 * math.log2(1 + b_cnt)) if b_cnt >= 1 else 0.0
+            metro_pts = 2.0 if near_metro else 0.0
+            p_transit = min(10.0, tram_pts + bus_pts + metro_pts)
 
-            # Pillar 4: Urban Activity & POIs (0-15)
-            p_activity = 15.0 * min(1.0, math.log1p(poi_score_input) / math.log1p(130.0))
-
-            # Pillar 5 (base part): Network Scale (0-6; + up to 4 stadsdeel balance boost below)
+            # Pillar 5 (base part): Network Scale (0-6; + up to 4 outer-gebied anchor boost below)
             len_scale = 6.0 * min(1.0, math.log1p(effective_len / 100.0) / math.log1p(38.0))
 
-            prelim = p_fame + p_road + p_transit + p_activity + len_scale
+            prelim = p_fame + p_activity + p_corridor + p_transit + len_scale
             candidates.append({
                 "name": name,
                 "norm": norm,
@@ -1260,23 +1370,53 @@ def build_street_ranking(
                 "busCount": b_cnt,
                 "poiAddr": norm_poi_addr,
                 "hasWiki": wiki is not None,
+                "nearMetro": near_metro,
+                "isArterial": is_arterial,
                 "summary": summary,
-                "pillars": [p_fame, p_road, p_transit, p_activity, len_scale],
+                "pillars": [p_fame, p_activity, p_corridor, p_transit, len_scale],
                 "prelim": prelim,
             })
 
-    # Apply Stadsdeel Anchor Balance Boost (up to +3 pts in pillar 5)
-    # Ensures outer-district spines (Zuid, Nieuw-West, Noord, Oost, Zuidoost, West) appear early
+    # Apply Outer-Gebied & Outer-Stadsdeel Arterial Anchor Boost (up to +4 pts in pillar 5)
+    # Restricted to major arterial spines (>=1200m and S-route or primary/secondary/trunk)
+    # so inner-ring shopping streets don't consume outer-district orientation anchor slots.
     boost_by_norm: dict[str, float] = collections.defaultdict(float)
+    arterial_cands = [
+        c for c in candidates
+        if c["lengthM"] >= 1200 and (bool(c["sRoutes"]) or c["isArterial"]) and c["prelim"] >= 48.0
+    ]
+
+    # #1 arterial spine in each outer official Gebied gets +4.0
+    for g_item in areas_out.get("gebieden", []):
+        if g_item.get("stadsdeel") in ("Centrum", "Westpoort"):
+            continue
+        gx1, gy1, gx2, gy2 = g_item["bbox"]
+        g_polys = []
+        for p_rings in g_item["polys"]:
+            ext = [(p_rings[0][i], p_rings[0][i + 1]) for i in range(0, len(p_rings[0]), 2)]
+            g_polys.append(Polygon(ext))
+        if not g_polys:
+            continue
+        g_prep = prep(unary_union(g_polys))
+        g_matches = []
+        for c in arterial_cands:
+            bx1, by1, bx2, by2 = c["geom"].bounds
+            if gx2 < bx1 or bx2 < gx1 or gy2 < by1 or by2 < gy1:
+                continue
+            if g_prep.intersects(c["geom"]):
+                g_matches.append(c)
+        g_matches.sort(key=lambda c: c["prelim"], reverse=True)
+        if g_matches:
+            boost_by_norm[g_matches[0]["name"]] = max(boost_by_norm[g_matches[0]["name"]], 4.0)
+
+    # #2 arterial spine in each non-Centrum residential Stadsdeel gets +2.0
     for sd in RESIDENTIAL_STADSDELEN:
         if sd == "Centrum":
             continue
-        sd_streets = [c for c in candidates if sd in c["stadsdelen"]]
-        sd_streets.sort(key=lambda c: c["prelim"], reverse=True)
-        for idx, c in enumerate(sd_streets[:4]):
-            boost_by_norm[c["name"]] = max(boost_by_norm[c["name"]], 3.0)
-        for idx, c in enumerate(sd_streets[4:10]):
-            boost_by_norm[c["name"]] = max(boost_by_norm[c["name"]], 1.5)
+        sd_arts = [c for c in arterial_cands if sd in c["stadsdelen"]]
+        sd_arts.sort(key=lambda c: c["prelim"], reverse=True)
+        for c in sd_arts[:2]:
+            boost_by_norm[c["name"]] = max(boost_by_norm[c["name"]], 2.0)
 
     for c in candidates:
         b = boost_by_norm.get(c["name"], 0.0)
@@ -1367,20 +1507,27 @@ def print_diagnostics(areas_out: dict[str, Any], streets_out: list[dict[str, Any
 
     print(f"\nRanked streets exported: {len(streets_out)}")
     print("\nTop 40 Streets:")
-    print(f"{'Rk':>3} {'Name':32} {'Score':>5} {'Fam':>4} {'Rd':>4} {'Tr':>4} {'Act':>4} {'Scl':>4}  {'S/Tram':14} Stadsdelen")
+    print(f"{'Rk':>3} {'Name':32} {'Score':>5} {'Fam':>4} {'Act':>4} {'Cor':>4} {'Tr':>4} {'Scl':>4}  {'S/Tram':14} Stadsdelen")
     for s in streets_out[:40]:
-        f, r, t, a, sc = s["pillars"]
+        f, a, co, t, sc = s["pillars"]
         tags = ",".join(s["sRoutes"][:2] + [f"T{x}" for x in s["trams"][:2]])
         sds = ",".join(x[:4] for x in s["stadsdelen"][:3])
-        print(f"{s['rank']:3d} {s['name'][:32]:32s} {s['score']:5.1f} {f:4.1f} {r:4.1f} {t:4.1f} {a:4.1f} {sc:4.1f}  {tags:14s} {sds}")
+        print(f"{s['rank']:3d} {s['name'][:32]:32s} {s['score']:5.1f} {f:4.1f} {a:4.1f} {co:4.1f} {t:4.1f} {sc:4.1f}  {tags:14s} {sds}")
 
     print("\nBenchmark Street Check:")
-    for target in ["Herengracht", "Overtoom", "Ferdinand Bolstraat", "De Boelelaan", "Kalverstraat", "Damrak", "Kinkerstraat", "Wibautstraat", "Ceintuurbaan", "Cornelis Lelylaan", "IJburglaan", "Bijlmerdreef"]:
+    for target in [
+        "Albert Cuypstraat", "Herengracht", "Keizersgracht", "Prinsengracht", "Singel",
+        "Kalverstraat", "Damrak", "Rokin", "Overtoom", "Ferdinand Bolstraat", "De Boelelaan",
+        "Pieter Cornelisz. Hooftstraat", "Stadhouderskade", "Ceintuurbaan", "Wibautstraat",
+        "Utrechtsestraat", "Haarlemmerstraat", "Zeedijk", "Warmoesstraat", "Kinkerstraat",
+        "Cornelis Lelylaan", "IJburglaan", "Bijlmerdreef", "Johan van Hasseltweg",
+        "Parnassusweg", "Elandsgracht", "Postjesweg", "Slotermeerlaan",
+    ]:
         hit = next((s for s in streets_out if s["name"].lower() == target.lower()), None)
         if hit:
-            print(f"  {target:22s} -> Rank #{hit['rank']:3d} (score {hit['score']:.1f}, pillars={hit['pillars']}, S={hit['sRoutes']}, T={hit['trams']}, summary={'yes' if hit['summary'] else 'no'})")
+            print(f"  {target:30s} -> Rank #{hit['rank']:3d} (score {hit['score']:.1f}, pillars={hit['pillars']}, S={hit['sRoutes']}, T={hit['trams']}, summary={'yes' if hit['summary'] else 'no'})")
         else:
-            print(f"  {target:22s} -> NOT IN TOP 500!")
+            print(f"  {target:30s} -> NOT IN TOP 500!")
 
     print("\nStadsdeel Coverage in Top 50:")
     top50 = streets_out[:50]

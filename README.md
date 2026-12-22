@@ -12,12 +12,13 @@ An interactive, whole-city learning map of **Amsterdam, Netherlands** (Weesp exc
      - `3` **Wijken** (105)
      - `4` **Buurten** (494)
   2. **Streets by Importance (`0–500`)** — Progressively layers streets using a transparent 5-pillar composite score (`0–100`):
-     - **Cultural fame (30 pts)** — Dutch & English Wikipedia article depth, interlanguage sitelinks, and pageviews
-     - **Corridor & route (25 pts)** — Official Amsterdam Stadsroutes (`S100–S118`), road class, UNESCO canal ring, and flagship pedestrian shopping spines
-     - **Public transit (20 pts)** — GVB tram lines (matched via parallel track alignment), bus routes, and Metro/NS station proximity
-     - **Urban activity (15 pts)** — OSM shops, cafés, restaurants, museums, and monuments
-     - **Scale & balance (10 pts)** — Log-scaled length plus outer-stadsdeel anchor balance
+     - **Cultural fame (38 pts)** — Dutch & English Wikipedia article depth, interlanguage sitelinks, pageviews, and linked street-market fame (e.g., Albert Cuypmarkt, Dappermarkt, Bloemenmarkt)
+     - **Urban activity (22 pts)** — OSM POI volume & spatial density plus market-street bonuses
+     - **Corridor & route (20 pts)** — Official Amsterdam Stadsroutes (`S100–S118`), road class, historic canal ring, and cultural/shopping corridors
+     - **Public transit (10 pts)** — GVB tram lines (parallel track alignment), bus routes, and Metro/NS station & entrance proximity
+     - **Scale & balance (10 pts)** — Log-scaled length plus outer-*gebied* arterial anchor balance
 - **Learning aids**:
+  - **Visible Streets Drawer** (`S`) — Scrollable ranked list synced to the slider with district filter, name filter, and bidirectional hover/click highlighting
   - Instant **Quick Search** across all official areas and ranked streets
   - **Hover / Click Inspector** showing full official hierarchy breadcrumb, code, area in km², top streets in an area, street rank, 5-pillar breakdown bars, transit/S-route tags, and summary
   - **Quiz Mode** (`L`) to hide map labels and hover to reveal names
@@ -34,6 +35,7 @@ An interactive, whole-city learning map of **Amsterdam, Netherlands** (Weesp exc
 | Key | Action |
 |---|---|
 | `/` | Focus quick search |
+| `S` | Toggle Visible Streets list drawer |
 | `L` | Toggle Quiz Mode (hide/show labels) |
 | `R` | Reset to full-city view |
 | `Esc` | Clear pinned selection |
